@@ -74,9 +74,38 @@ const rpc=async(name,args={})=>{const {data,error}=await client.rpc(name,args);i
 const rows=x=>Array.isArray(x)?x:x?[x]:[];
 const safe=async(fn)=>{try{await fn()}catch(e){message(e.message)}};
 const localTime=v=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kuala_Lumpur',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v));
-const clear=()=>{verified=false;staffRole=false;profile={};avatarUrl=null;document.querySelector('.miniavatar').replaceChildren();workRequest++;$('workScheduleLive').textContent='';generation++;portal.style.display='none';gate.hidden=false;restSet.clear();$('results').replaceChildren();$('controls').replaceChildren();};
+const clear=()=>{resetPrep();verified=false;staffRole=false;profile={};avatarUrl=null;document.querySelector('.miniavatar').replaceChildren();workRequest++;$('workScheduleLive').textContent='';generation++;portal.style.display='none';gate.hidden=false;restSet.clear();$('results').replaceChildren();$('controls').replaceChildren();};
 const loadDay=async(d)=>rows(await rpc(staffRole?'ndstaff_my_appointments_v2':'ndstaff_my_appointments',{p_date:d}));
 const workLabels=[['工作时间','职位','未设置'],['Working hours','Position','Not configured'],['အလုပ်ချိန်','ရာထူး','မသတ်မှတ်ရသေးပါ'],['Giờ làm việc','Chức vụ','Chưa thiết lập'],['Waktu kerja','Jawatan','Belum ditetapkan']];
+const prepBanner=document.createElement('aside');
+prepBanner.className='card';prepBanner.hidden=true;
+prepBanner.setAttribute('aria-label','预约准备提醒');
+const prepTitle=el('strong','预约准备提醒',prepBanner);
+const prepTime=el('span','',prepBanner);prepTime.style.marginInlineStart='8px';
+el('p','请整理工作服并备好护理用品。',prepBanner);
+portal.prepend(prepBanner);
+let prepUntil=0,prepBusy=false;
+function resetPrep(){prepUntil=0;prepBanner.hidden=true;}
+function paintPrep(){
+ if(!verified||!staffRole||document.hidden||Date.now()>=prepUntil){prepBanner.hidden=true;return;}
+ const remaining=Math.ceil((prepUntil-Date.now())/1000);
+ prepTime.textContent=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
+ prepBanner.hidden=false;
+}
+async function refreshPrep(){
+ if(!verified||!staffRole||document.hidden||prepBusy)return;
+ prepBusy=true;const employee=profile.employee_id;
+ try{
+   const notices=rows(await rpc('ndstaff_my_preparation_reminders'));
+   if(!verified||profile.employee_id!==employee||document.hidden)return;
+   const first=notices[0],ms=Date.parse(first?.starts_at)-Date.parse(first?.server_time);
+   prepUntil=Number.isFinite(ms)&&ms>0?Date.now()+ms:0;
+   paintPrep();
+ }catch{resetPrep()}finally{prepBusy=false;}
+}
+setInterval(refreshPrep,30000);setInterval(()=>{if(prepUntil)paintPrep()},1000);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)resetPrep();else void refreshPrep();});
+
 let workRequest=0;
 async function refreshWork(){const n=++workRequest;if(!verified)return;const id=profile.employee_id;try{const w=rows(await rpc(staffRole?'ndstaff_my_schedule_context_v491':'ndstaff_my_work_schedule',staffRole?{p_date:null}:{}))[0];if(!verified||n!==workRequest||id!==profile.employee_id||String(w?.employee_id)!==String(id))return;const previousDay=profile.business_date;
 profile={...profile,...w};
@@ -217,6 +246,6 @@ if(k==='scan'){const reader=el('div','',r);reader.id='ndSharedReader';reader.cla
 }catch(e){if(active()){if(k==='home')$('homeConnectionStatus').textContent=e.message;else {message(connectionError(e));button('Retry',r,()=>show(k));}}}};
 window.ndPhoto=async()=>{if(!verified||!staffRole)return;const eid=profile.employee_id;const f=document.createElement('input');f.type='file';f.accept='image/*';f.onchange=async()=>{const file=f.files?.[0];if(!file)return;let url;try{if(file.size>20000000)throw Error('Image too large');url=URL.createObjectURL(file);const im=new Image();im.src=url;await im.decode();const c=document.createElement('canvas');c.width=c.height=384;const d=Math.min(im.width,im.height);c.getContext('2d').drawImage(im,(im.width-d)/2,(im.height-d)/2,d,d,0,0,384,384);const data=c.toDataURL('image/jpeg',.8);if(!verified||eid!==profile.employee_id)return;await rpc('ndstaff_save_my_photo_v491',{p_image:data});if(!verified||eid!==profile.employee_id)return;avatarUrl=data;const av=document.querySelector('.miniavatar');const img=document.createElement('img');img.src=data;img.alt='Profile photo';av.replaceChildren(img);}catch(e){alert(e.message)}finally{if(url)URL.revokeObjectURL(url)}};f.click();};
 const role=t=>{try{let b=t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');return JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'='))).role}catch{return null}};
-async function accept(session){if(!session)return;const r=role(session.access_token);staffRole=r==='ndstaff_user';if(r!=='ndstaff_user'&&!(r==='authenticated'&&session.user.id==='823fd8ea-450d-42ba-9117-fcdbd13a6678'))throw Error('Employee role not verified');profile=rows(await rpc('ndstaff_my_profile'))[0];if(!profile?.employee_id){await rpc('ndstaff_activate_google_account');profile=rows(await rpc('ndstaff_my_profile'))[0];}if(!profile?.employee_id)throw Error('No active employee binding');verified=true;restSet.clear();document.querySelector('.welcome h1').textContent=profile.employee_name;document.querySelector('.welcome p').textContent=[profile.branch,profile.employee_no].filter(Boolean).join(' · ');document.querySelector('.miniavatar').textContent=String(profile.employee_name||'').slice(0,2);$('homeConnectionStatus').textContent='';gate.hidden=true;portal.style.display='';if(staffRole){const eid=profile.employee_id;try{const photo=await rpc('ndstaff_my_photo_v491');if(verified&&profile.employee_id===eid&&typeof photo==='string'&&photo.startsWith('data:image/jpeg;base64,'))avatarUrl=photo;}catch{}}await refreshWork();if(verified){scheduleChosen=businessDay();restChosen=scheduleChosen;selectedMonth=scheduleChosen.slice(0,7);show('home');}}
+async function accept(session){if(!session)return;const r=role(session.access_token);staffRole=r==='ndstaff_user';if(r!=='ndstaff_user'&&!(r==='authenticated'&&session.user.id==='823fd8ea-450d-42ba-9117-fcdbd13a6678'))throw Error('Employee role not verified');profile=rows(await rpc('ndstaff_my_profile'))[0];if(!profile?.employee_id){await rpc('ndstaff_activate_google_account');profile=rows(await rpc('ndstaff_my_profile'))[0];}if(!profile?.employee_id)throw Error('No active employee binding');verified=true;restSet.clear();document.querySelector('.welcome h1').textContent=profile.employee_name;document.querySelector('.welcome p').textContent=[profile.branch,profile.employee_no].filter(Boolean).join(' · ');document.querySelector('.miniavatar').textContent=String(profile.employee_name||'').slice(0,2);$('homeConnectionStatus').textContent='';gate.hidden=true;portal.style.display='';if(staffRole){const eid=profile.employee_id;try{const photo=await rpc('ndstaff_my_photo_v491');if(verified&&profile.employee_id===eid&&typeof photo==='string'&&photo.startsWith('data:image/jpeg;base64,'))avatarUrl=photo;}catch{}}await refreshWork();if(verified){scheduleChosen=businessDay();restChosen=scheduleChosen;selectedMonth=scheduleChosen.slice(0,7);void refreshPrep();show('home');}}
 try{if(location.origin!=='https://ndstaff.us')throw Error('Deploy this file to https://ndstaff.us/ to sign in.');const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.89.0/+esm');client=createClient('https://cofmjwsejcbfsgdrswku.supabase.co','sb_publishable_PIsrDbehIDAri3bugJE3Vw_oaYY2QYU',{auth:{flowType:'pkce',detectSessionInUrl:true,persistSession:true,storageKey:'ndstaff-google-auth-v4'}});login.onclick=async()=>{login.disabled=true;try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:'https://ndstaff.us/',queryParams:{prompt:'select_account'}}});if(error)throw error;}catch(e){status.textContent=e.message;login.disabled=false;}};client.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'||(event==='TOKEN_REFRESHED'&&role(session?.access_token)!=='ndstaff_user'&&session?.user?.id!=='823fd8ea-450d-42ba-9117-fcdbd13a6678'))clear();});const {data,error}=await client.auth.getSession();if(error)throw error;if(data.session)await accept(data.session);}catch(e){clear();status.textContent=e.message;login.disabled=false;}
 </script></body></html>
