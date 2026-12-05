@@ -91,6 +91,83 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&verified)
 const actionLabel=()=>['暂未连接 NDACC','Waiting for NDACC integration','NDACC ချိတ်ဆက်ရန် စောင့်ဆိုင်းနေသည်','Chờ kết nối NDACC','Menunggu sambungan NDACC'][lang];
 Object.assign(pages,{advance:'Salary advance',bonus:'Bonus',hygiene:'Hygiene duties',referral:'Referral commission',growth:'Growth',attendance:'Attendance',sales:'Sales performance',training:'Training',performance:'Performance',announcements:'Announcements'});Object.assign(icons,{advance:icons.salary,bonus:icons.salary,hygiene:icons.schedule,referral:icons.commission,growth:icons.profile,sales:icons.commission,training:icons.profile,performance:icons.commission,announcements:icons.issue});
 $('nav').replaceChildren();for(const k of ['salary','rest','advance','issue','bonus','hygiene','referral','growth','training','performance','announcements','attendance','sales'])tile(k,$('nav'),k==='commission'?'Wallet':pages[k]);
+async function referralImage(file) {
+  if(!file||file.size>20*1024*1024)throw Error('请选择一张小于 20 MB 的截图');
+  const source=URL.createObjectURL(file);
+  try {
+    const image=new Image();image.src=source;await image.decode();
+    const canvas=document.createElement('canvas');
+    for(const width of [1600,1280,960]){
+      const scale=Math.min(1,width/Math.max(image.width,image.height));
+      canvas.width=Math.max(1,Math.round(image.width*scale));
+      canvas.height=Math.max(1,Math.round(image.height*scale));
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      const jpeg=canvas.toDataURL('image/jpeg',0.8);
+      if(jpeg.length<690000)return jpeg;
+    }
+    throw Error('截图过大，请裁剪后重试');
+  } finally {URL.revokeObjectURL(source)}
+}
+function referralForm(parent,active) {
+  const form=el('details','',parent);el('summary','推荐新顾客',form);
+  const name=field(form,'顾客姓名'),phone=field(form,'顾客电话','tel'),proof=field(form,'截图证明','file');
+  proof.accept='image/*';name.maxLength=120;
+  let request=uid();
+  form.addEventListener('input',()=>{request=uid()});
+  const status=el('p','',form);status.setAttribute('role','status');
+  button('提交跨分行审核',form,async()=>{
+    const payload={p_request:request,p_name:name.value.trim(),p_phone:phone.value.trim()};
+    if(!payload.p_name||!payload.p_phone)throw Error('请填写顾客姓名及电话');
+    const image=await referralImage(proof.files?.[0]);
+    if(!active()||request!==payload.p_request)return;
+    const result=await rpc('ndstaff_submit_referral',{...payload,p_image:image});
+    if(!active())return;
+    if(result?.ok!==true)throw Error('后台未确认提交');
+    if(request===payload.p_request){name.value=phone.value=proof.value='';request=uid();}
+    status.textContent='已提交，由另一分行审核';
+  });
+}
+async function teamSchedule(c,r,active) {
+  const grants=rows(await rpc('ndstaff_team_booking_scopes'));
+  if(!active())return;
+  if(!grants.length){el('p','当前账号没有分行预约权限',r);return;}
+  const branch=selectField(c,'分行',grants.map(g=>[g.branch,g.branch]));
+  const date=field(c,'营业日','date',scheduleChosen);
+  let sequence=0;
+  async function draw(){
+    const n=++sequence,b=branch.value,d=date.value;
+    const current=()=>n===sequence&&active();
+    r.replaceChildren();if(!d)return;
+    try{
+      const data=await rpc('ndstaff_branch_schedule',{p_branch:b,p_date:d});if(!current())return;
+      const appts=data.appointments||[];
+      if(data.can_create&&data.staff?.length){
+        const panel=el('details','',r);el('summary','新增分行预约',panel);
+        const name=field(panel,'顾客姓名'),therapist=selectField(panel,'技师',data.staff.map(e=>[e.employee_id,e.name]));
+        const service=selectField(panel,'护理项目',[]),time=field(panel,'开始时间','datetime-local');time.step=900;
+        const setServices=()=>{
+          service.replaceChildren();
+          const employee=data.staff.find(e=>String(e.employee_id)===therapist.value);
+          for(const item of employee?.services||[])service.add(new Option(item.name+' · '+item.minutes+' min',item.id));
+        };
+        setServices();therapist.onchange=setServices;
+        let request=uid();panel.addEventListener('input',()=>{request=uid()});
+        button('确认预约',panel,async()=>{
+          if(!name.value.trim()||!service.value||!time.value)throw Error('请填写顾客、护理项目及开始时间');
+          const stamp=new Date(time.value+'+08:00');
+          if(!Number.isFinite(stamp.valueOf()))throw Error('时间无效');
+          await rpc('ndstaff_create_team_booking',{p_branch:b,p_employee_id:Number(therapist.value),p_name:name.value.trim(),p_catalog_item_id:Number(service.value),p_start:stamp.toISOString(),p_request:request});
+          if(current())await draw();
+        });
+      }
+      if(appts.length)details(r,appts);else el('p','该营业日暂无预约',r);
+    }catch(e){if(current())el('p',e.message||'读取失败',r)}
+  }
+  branch.onchange=date.onchange=draw;await draw();
+}
+
+pages.team='分行预约';
 // Preserve navigation and theme, replace every demo data and write path.
 window.show=async function(k){if(!verified)return;generation++;const g=generation;page=k;document.body.classList.toggle('schedule-page',k==='schedule');$('homePanel').hidden=k!=='home';$('detailPanel').hidden=k==='home';document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===k));const c=$('controls'),r=$('results');c.replaceChildren();r.replaceChildren();$('heading').textContent=pages[k]||k;const active=()=>g===generation&&verified;
 try{if(!staffRole&& !['home','schedule','commission','profile','issue'].includes(k)){el('p','Staff role required. Contact administrator.',r);return;}if(k==='home'){await refreshWork();if(!active())return;refreshHome();$('todayCount').textContent='…';$('homeClock').textContent='—';document.querySelector('.clockcard').hidden=String(profile.branch||'').toLowerCase()==='global';if(staffRole){rpc('ndstaff_my_clock_status').then(v=>{if(active())$('homeClock').textContent=String(v?.status||v?.attendance_status||'—');}).catch(()=>{});rpc('ndstaff_my_commission_summary',{p_from:profile.business_date||today(),p_to:profile.business_date||today()}).then(v=>{if(active())document.querySelector('.metrics button:nth-child(2) strong').textContent='RM '+rows(v).reduce((a,b)=>a+Number(b.confirmed_amount??0),0).toFixed(2);}).catch(()=>{if(active())document.querySelector('.metrics button:nth-child(2) strong').textContent='—';});}$('restRemaining').textContent='—';document.querySelector('.metrics button:nth-child(2) strong').textContent='—';document.querySelector('.earnings .big').textContent='—';document.querySelector('.earnings p').textContent='Current month';document.querySelector('.minibars').hidden=true;const results=await Promise.allSettled([loadDay(profile.business_date||today()),rpc('ndstaff_my_commission',{p_month:(profile.business_date||today()).slice(0,7)+'-01'}),rpc(staffRole?'ndstaff_my_rest_summary':'ndstaff_my_rest_days',{p_month:(profile.business_date||today()).slice(0,7)+'-01'})]);if(!active())return;$('todayCount').textContent=results[0].status==='fulfilled'?results[0].value.length:'—';$('homeConnectionStatus').textContent=results.map((v,i)=>v.status==='rejected'?['Appointments','Commission','Rest days'][i]+': '+connectionError(v.reason):'').filter(Boolean).join(' | ')||'';if(results[2].status==='fulfilled'){
@@ -99,7 +176,11 @@ const quota=staffRole?records[0]?.monthly_off_days:profile.monthly_off_days;
 const used=staffRole?records[0]?.approved_days:records.reduce((sum,item)=>sum+Number(item.days||0),0);
 if(quota!=null&&used!=null)$('restRemaining').textContent=Math.max(0,Number(quota)-Number(used));
 }if(results[1].status==='fulfilled'){const v=rows(results[1].value)[0]?.total_commission;document.querySelector('.earnings .big').textContent=v==null?'—':formatField('total_commission',v);}return;}
+if(k==='team'){await teamSchedule(c,r,active);return;}
 if(k==='schedule'){
+ if(staffRole)rpc('ndstaff_team_booking_scopes').then(grants=>{
+   if(active()&&rows(grants).length)button('分行预约',c,()=>show('team'));
+ }).catch(e=>{if(active())el('p','分行权限读取失败：'+connectionError(e),c)});
  const d=field(c,'Date','date',scheduleChosen);d.className='compactDate';d.onchange=()=>{scheduleChosen=d.value||businessDay();show(k)};button('Today',c,async()=>{await refreshWork();if(active()){scheduleChosen=businessDay();show(k)}});
  const context=staffRole?await rpc('ndstaff_my_schedule_context_v491',{p_date:scheduleChosen}):profile;
  if(!active())return;
@@ -123,7 +204,7 @@ if(['commission','rest','salary','advance','bonus','hygiene','referral','trainin
  if(k==='rest'){const date=field(c,'Rest date','date',restChosen),session=selectField(c,'Rest session',[['full_day','Full day'],['first_half','First half'],['second_half','Second half']]),reason=field(c,'Reason','textarea');date.onchange=()=>restChosen=date.value;const request=uid();button('Submit rest request',c,async()=>{await rpc('ndstaff_submit_rest_request_v2',{p_date:date.value,p_session:session.value,p_reason:reason.value,p_request:request});if(active())show(k)});await add('ndstaff_my_rest_summary',{p_month:month});const data=rows(await rpc('ndstaff_my_rest_requests_v2'));if(!active())return;for(const x of data.filter(x=>x.rest_date?.startsWith(d.value))){const box=el('div','',r);details(box,[x]);if(x.status==='pending')button('Cancel request',box,async()=>{await rpc('ndstaff_cancel_rest_request',{p_id:x.id});if(active())show(k)});}return;}
  if(k==='advance'){const amount=field(c,'Amount','number'),reason=field(c,'Reason','textarea');amount.min='0.01';amount.step='0.01';const request=uid();button('Submit advance request',c,async()=>{if(!(Number(amount.value)>0))throw Error('Invalid amount');await rpc('ndstaff_submit_advance_request',{p_amount:Number(amount.value),p_reason:reason.value,p_request:request});if(active())show(k)});const data=rows(await rpc('ndstaff_my_advance_requests'));if(!active())return;for(const x of data){const box=el('div','',r);details(box,[x]);/* request_id semantics need server verification before cancellation */}el('h3','Advance ledger',r);await add('ndstaff_my_advance_ledger');return;}
  if(k==='bonus'){await add('ndstaff_my_team_bonus');if(active())await add('ndstaff_my_bonus_awards',{p_month:month});if(active())await add('ndstaff_my_quarterly_bonus',{p_month:month});return;}
- if(k==='referral'){await add('ndstaff_my_referral_commission');return;}
+ if(k==='referral'){referralForm(c,active);await add('ndstaff_my_referral_commission');return;}
  if(k==='hygiene'){const data=rows(await rpc('ndstaff_my_hygiene_duties',{p_month:month}));if(!active())return;for(const x of data){const box=el('div','',r);details(box,[x]);if(!x.completed_at&&!x.is_rest_day)button('Complete',box,async()=>{await rpc('ndstaff_complete_hygiene_duty',{p_duty_id:x.id});if(active())show(k)});}return;}
  if(k==='training'){await add('ndstaff_my_training');if(active())await add('ndstaff_my_training_progress');if(active())await add('ndstaff_my_mentor_commissions',{p_month:month});return;}
  if(k==='performance'){const data=rows(await rpc('ndstaff_my_performance',{p_month:month}));if(!active())return;for(const x of data){const box=el('div','',r);details(box,[x]);const reason=field(box,'Reason','textarea');button('Submit inquiry',box,async()=>{await rpc('ndstaff_submit_performance_dispute',{p_feedback_id:x.feedback_id,p_reason:reason.value.trim()});if(active())show(k)});}await add('ndstaff_my_performance_disputes');return;}
